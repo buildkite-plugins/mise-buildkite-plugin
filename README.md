@@ -65,7 +65,7 @@ for installation, environment generation, and command execution.
 steps:
   - label: ":go: Test"
     plugins:
-      - mise#v1.1.4:
+      - mise#v1.2.1:
           disable_tools:
             - node
             - python
