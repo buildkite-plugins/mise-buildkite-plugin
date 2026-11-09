@@ -100,7 +100,7 @@ When running on Buildkite hosted agents, the plugin automatically uses `/cache/b
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.5:
+      - mise#v1.1.6:
           cache: true
     command: go test ./...
 ```
