@@ -24,3 +24,8 @@ configuration:
       type: boolean
       default: false
       description: Run `mise system install --yes` before `mise install` to install configured `[system.packages]`.
+    url-replacements:
+      type: object
+      additionalProperties:
+        type: string
+      description: Map of mise URL replacement rules, exported as `MISE_URL_REPLACEMENTS`. Keys are URL prefixes or `regex:` patterns; values are the replacement URLs. Requires `jq` on the agent.

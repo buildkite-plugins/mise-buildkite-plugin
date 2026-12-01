@@ -21,6 +21,8 @@ setup() {
   unset BUILDKITE_PLUGIN_MISE_INSTALL_SYSTEM_PACKAGES
   unset BUILDKITE_PLUGIN__INSTALL_ARGS
   unset BUILDKITE_PLUGIN__INSTALL_SYSTEM_PACKAGES
+  unset BUILDKITE_PLUGIN_CONFIGURATION
+  unset MISE_URL_REPLACEMENTS
   unset BUILDKITE_COMPUTE_TYPE
   unset MISE_INSTALL_BARRIER_COUNT
   unset MISE_INSTALL_BARRIER_DIR
@@ -54,6 +56,9 @@ case "${cmd}" in
       exit 42
     fi
     echo "install pwd=${PWD} $*" >> "${log_file}"
+    if [ -n "${MISE_URL_REPLACEMENTS:-}" ]; then
+      echo "install url_replacements=${MISE_URL_REPLACEMENTS}" >> "${log_file}"
+    fi
     ;;
   system)
     if [ "${2:-}" = "install" ] && [ "${3:-}" = "--yes" ]; then
@@ -326,6 +331,32 @@ MOCK
   [ "${status}" -eq 0 ]
   grep -Fx "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install --quiet node pnpm" "${MISE_MOCK_LOG}"
   grep -Fx "env pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} env --shell bash" "${MISE_MOCK_LOG}"
+}
+
+@test "exports url-replacements as MISE_URL_REPLACEMENTS" {
+  printf 'go 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+  # shellcheck disable=SC2016
+  export BUILDKITE_PLUGIN_CONFIGURATION='{"url-replacements":{"https://github.com/":"https://mirror.example.com/github/","regex:^https://releases\\.hashicorp\\.com/(.+)":"https://mirror.example.com/hashicorp/$1"},"version":"1.0.0"}'
+  # shellcheck disable=SC2016
+  expected='{"https://github.com/":"https://mirror.example.com/github/","regex:^https://releases\\.hashicorp\\.com/(.+)":"https://mirror.example.com/hashicorp/$1"}'
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -Fx "install url_replacements=${expected}" "${MISE_MOCK_LOG}"
+  # shellcheck disable=SC1090
+  [ "$(. "${BUILDKITE_ENV_FILE}" && printf '%s' "${MISE_URL_REPLACEMENTS}")" = "${expected}" ]
+}
+
+@test "does not export MISE_URL_REPLACEMENTS without url-replacements" {
+  printf 'go 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+  export BUILDKITE_PLUGIN_CONFIGURATION='{"version":"1.0.0"}'
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [[ "$(cat "${MISE_MOCK_LOG}")" != *"url_replacements"* ]]
+  [[ "$(cat "${BUILDKITE_ENV_FILE}")" != *"MISE_URL_REPLACEMENTS"* ]]
 }
 
 @test "uses cache-dir config when MISE_DATA_DIR is unset" {
