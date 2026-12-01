@@ -76,6 +76,16 @@ truthy_plugin_cfg() {
   esac
 }
 
+url_replacements_json() {
+  if [[ "${BUILDKITE_PLUGIN_CONFIGURATION:-}" != *'"url-replacements"'* ]]; then
+    return
+  fi
+
+  # Map keys are URLs, which the flattened BUILDKITE_PLUGIN_* variables cannot represent.
+  require_cmd jq
+  printf '%s' "$BUILDKITE_PLUGIN_CONFIGURATION" | jq -c '.["url-replacements"] // empty'
+}
+
 apply_mise_env() {
   local mise_env_file
 
@@ -274,6 +284,9 @@ run_mise() {
     "MISE_YES=1"
     "PATH=$MISE_BIN:$PATH"
   )
+  if [ -n "$URL_REPLACEMENTS" ]; then
+    mise_env+=("MISE_URL_REPLACEMENTS=$URL_REPLACEMENTS")
+  fi
 
   (
     set -euo pipefail
@@ -314,6 +327,7 @@ main() {
   required_version_raw="$(plugin_cfg_default version latest)"
   dir_cfg="$(plugin_cfg dir)"
   install_args_raw="$(plugin_cfg install_args)"
+  URL_REPLACEMENTS="$(url_replacements_json)"
 
   if [ -n "$dir_cfg" ]; then
     WORKING_DIRECTORY="$dir_cfg"
@@ -368,6 +382,10 @@ main() {
   append_export MISE_TRUSTED_CONFIG_PATHS "$WORKING_DIRECTORY"
   append_export MISE_YES "1"
   append_path_prepend "$MISE_BIN"
+  if [ -n "$URL_REPLACEMENTS" ]; then
+    append_export MISE_URL_REPLACEMENTS "$URL_REPLACEMENTS"
+    export MISE_URL_REPLACEMENTS="$URL_REPLACEMENTS"
+  fi
 
   export MISE_DATA_DIR="$MISE_DIR"
   export MISE_TRUSTED_CONFIG_PATHS="$WORKING_DIRECTORY"
