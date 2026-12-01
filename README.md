@@ -82,9 +82,10 @@ according to its normal system package behavior.
 
 ## URL Replacements
 
-Use `url-replacements` to send mise downloads through an internal mirror or
-proxy. The map uses the same rules as mise's
-[`url_replacements`](https://mise.jdx.dev/url-replacements.html) setting:
+Use `url-replacements` to send mise downloads through a mirror or proxy. The
+plugin exports the map as `MISE_URL_REPLACEMENTS`. See the mise
+[URL replacements docs](https://mise.jdx.dev/url-replacements.html) for the rule
+syntax. This option needs `jq` on the agent, and rule order is not kept.
 
 ```yml
 steps:
@@ -93,18 +94,8 @@ steps:
       - mise#v1.1.6:
           url-replacements:
             "https://github.com/": "https://mirror.example.com/github/"
-            "regex:^https://releases\\.hashicorp\\.com/(.+)": "https://mirror.example.com/hashicorp/$1"
     command: go test ./...
 ```
-
-The plugin exports the map as `MISE_URL_REPLACEMENTS`, so it applies to
-`mise install` and to later `mise` commands in the step. This option needs
-`jq` on the agent.
-
-The agent sorts plugin configuration keys before the hook reads them, so the
-rules don't keep the order written in `pipeline.yml`. mise uses the first rule
-that changes a URL, so don't use rules that match the same URL. The replacements
-don't apply to the plugin's own download of the mise binary.
 
 ## Hosted Agent Cache Volumes
 
