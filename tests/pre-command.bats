@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # shellcheck disable=SC2030,SC2031
 
+bats_require_minimum_version 1.5.0
+
 setup() {
   TEST_TMPDIR="$(mktemp -d)"
   export TEST_TMPDIR
@@ -16,6 +18,9 @@ setup() {
   : > "${MISE_MOCK_LOG}"
 
   unset BUILDKITE_PLUGIN_MISE_CACHE_DIR
+  unset BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE
+  unset MISE_PLUGIN_BUILDKITE_CACHE_CONFIG
+  unset MISE_PLUGIN_BUILDKITE_CACHE_DIR
   unset BUILDKITE_PLUGIN_MISE_DIR
   unset BUILDKITE_PLUGIN_MISE_INSTALL_ARGS
   unset BUILDKITE_PLUGIN_MISE_INSTALL_SYSTEM_PACKAGES
@@ -534,4 +539,79 @@ MOCK
 
   [ "${status}" -eq 0 ]
   [[ "${output}" != *"Downloading mise"* ]]
+}
+
+write_buildkite_agent_mock() {
+  mkdir -p "${TEST_TMPDIR}/mock-bin"
+  export PATH="${TEST_TMPDIR}/mock-bin:${PATH}"
+
+  cat > "${TEST_TMPDIR}/mock-bin/buildkite-agent" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "${1:-}" = "cache" ] && [ "${3:-}" = "--help" ]; then
+  exit 0
+fi
+
+config_file="${4:?}"
+echo "buildkite-agent pwd=${PWD} $*" >> "${MISE_MOCK_LOG:?}"
+cp "${config_file}" "${TEST_TMPDIR:?}/cache-config.yml"
+MOCK
+  chmod +x "${TEST_TMPDIR}/mock-bin/buildkite-agent"
+}
+
+@test "buildkite-cache restores the mise data dir before installing and saves it after success" {
+  write_buildkite_agent_mock
+  export BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE="true"
+  export BUILDKITE_PLUGIN_MISE_INSTALL_ARGS="go"
+  printf 'go 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  [ "$(grep -n 'buildkite-agent' "${MISE_MOCK_LOG}" | cut -d: -f1)" -lt "$(grep -n '^install ' "${MISE_MOCK_LOG}" | cut -d: -f1)" ]
+  grep -F "buildkite-agent pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} cache restore --cache-config-file" "${MISE_MOCK_LOG}"
+  grep -F "      - \"${MISE_DATA_DIR}\"" "${TEST_TMPDIR}/cache-config.yml"
+  grep -F '      - "install-args:go"' "${TEST_TMPDIR}/cache-config.yml"
+  grep -F '      - checksum: [".tool-versions"]' "${TEST_TMPDIR}/cache-config.yml"
+
+  # shellcheck disable=SC1090
+  . "${BUILDKITE_ENV_FILE}"
+  BUILDKITE_COMMAND_EXIT_STATUS=0 run bash hooks/post-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "buildkite-agent pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} cache save --cache-config-file ${MISE_PLUGIN_BUILDKITE_CACHE_CONFIG}" "${MISE_MOCK_LOG}"
+}
+
+@test "buildkite-cache does not save after the command fails" {
+  write_buildkite_agent_mock
+  export BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE="true"
+  printf 'go 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+
+  # shellcheck disable=SC1090
+  . "${BUILDKITE_ENV_FILE}"
+  BUILDKITE_COMMAND_EXIT_STATUS=1 run bash hooks/post-command
+
+  [ "${status}" -eq 0 ]
+  run ! grep -F "cache save" "${MISE_MOCK_LOG}"
+}
+
+@test "buildkite-cache is skipped when the hosted cache volume holds the data dir" {
+  write_buildkite_agent_mock
+  hosted_cache_root="${TEST_TMPDIR}/hosted-cache"
+  unset MISE_DATA_DIR
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export MISE_HOSTED_CACHE_VOLUME_ROOT="${hosted_cache_root}"
+  export BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE="true"
+  write_mise_mock "${hosted_cache_root}/mise"
+  printf 'go 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  run ! grep -F "buildkite-agent" "${MISE_MOCK_LOG}"
+  run ! grep -F "MISE_PLUGIN_BUILDKITE_CACHE_CONFIG" "${BUILDKITE_ENV_FILE}"
 }

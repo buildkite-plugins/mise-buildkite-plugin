@@ -94,6 +94,32 @@ steps:
 
 When running on Buildkite hosted agents, the plugin automatically uses `/cache/bkcache/mise` as `MISE_DATA_DIR` if a cache volume is attached. Buildkite only mounts that volume when the pipeline or step defines `cache`, so you still need to request one in `pipeline.yml`.
 
+## Buildkite Cache
+
+On agents without a cache volume, set `buildkite-cache: true` to keep the mise
+data dir in [Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache):
+
+```yml
+steps:
+  - label: ":wrench: Test"
+    plugins:
+      - mise#v1.1.6:
+          buildkite-cache: true
+    command: go test ./...
+```
+
+The hook restores the data dir before installing mise or any tools, and the
+`post-command` hook saves it after the command exits 0. The cache key includes
+the OS, architecture, mise version, `install_args`, and a checksum of the
+repository's mise config and lockfile, and falls back to the newest entry for
+the same OS and architecture. It needs Buildkite agent v4.0.3 or later; older
+agents skip it. It is skipped when the hosted cache volume already holds the
+data dir.
+
+Saved entries contain executables that later jobs run, so use a cache registry
+policy that stops untrusted builds, such as pull requests from forks, from
+saving entries that trusted builds restore.
+
 ## Concurrent Jobs
 
 Jobs using the same mise version can safely bootstrap the plugin-managed binary
@@ -111,6 +137,7 @@ and the tool backend. Use separate data directories if you need isolation.
 - `dir` (default: checkout directory): directory where `mise install` and `mise env` run.
 - `cache-dir` (default: unset): directory to use for `MISE_DATA_DIR`. This is mainly useful on self-hosted agents with a persistent disk.
 - `install_args` (default: unset): arguments passed directly to `mise install`, such as `node pnpm` or `node@24 pnpm@10`. These are install-only arguments; command execution still uses the environment exported from the repository mise config.
+- `buildkite-cache` (default: `false`): restore and save the mise data dir with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `install_system_packages` (default: `false`): run `mise system install --yes` before `mise install`.
 
 The agent’s host `curl` and CA trust must be kept up to date for bootstrap downloads.

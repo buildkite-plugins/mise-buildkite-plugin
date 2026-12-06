@@ -20,6 +20,10 @@ configuration:
     install_args:
       type: string
       description: Arguments to pass to `mise install` (for example, node pnpm or node@24 pnpm@10). These are install-only arguments; command execution still uses the environment exported from the repository mise config.
+    buildkite-cache:
+      type: boolean
+      default: false
+      description: Restore the mise data dir from Buildkite Cache before installing, and save it after the command succeeds. Needs Buildkite agent v4.0.3 or later.
     install_system_packages:
       type: boolean
       default: false

@@ -295,6 +295,74 @@ run_with_expanded_group_on_failure() {
   return "$exit_code"
 }
 
+yaml_string() {
+  local value="$1"
+
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '"%s"' "$value"
+}
+
+# Writes the Buildkite Cache definition for the mise data dir. The key changes
+# with the mise version, install_args, and the repository's mise config; it
+# falls back to the newest entry for the same OS and architecture.
+write_buildkite_cache_config() {
+  local config_file="$1"
+  local install_args_raw="$2"
+  local candidate
+  local -a checksum_files=()
+
+  for candidate in mise.toml .mise.toml .tool-versions mise.lock .mise.lock; do
+    if [ -f "${WORKING_DIRECTORY}/${candidate}" ]; then
+      checksum_files+=("$(yaml_string "$candidate")")
+    fi
+  done
+
+  {
+    echo "caches:"
+    echo "  - name: mise_plugin"
+    echo "    cache_key:"
+    echo "      - mise_plugin_v1"
+    echo "      - agent: os"
+    echo "      - agent: arch"
+    echo "        fallback_limit: true"
+    echo "      - $(yaml_string "mise-${VERSION}")"
+    echo "      - $(yaml_string "install-args:${install_args_raw}")"
+    echo "      - checksum: [$(IFS=,; printf '%s' "${checksum_files[*]}")]"
+    echo "    target_paths:"
+    echo "      - $(yaml_string "$MISE_DIR")"
+  } > "$config_file"
+}
+
+buildkite_cache_supported() {
+  command -v buildkite-agent >/dev/null 2>&1 && buildkite-agent cache restore --help >/dev/null 2>&1
+}
+
+# Restores the mise data dir before anything is installed into it. The
+# post-command hook saves it again, using the config path exported here.
+restore_buildkite_cache() {
+  local install_args_raw="$1"
+
+  if [ "$MISE_DIR_SOURCE" = "Buildkite hosted agent cache volume" ]; then
+    echo "Skipping Buildkite Cache: the mise data dir is on the hosted cache volume"
+    return
+  fi
+
+  if ! buildkite_cache_supported; then
+    echo "Skipping Buildkite Cache: buildkite-agent cache needs agent v4.0.3 or later" >&2
+    return
+  fi
+
+  CACHE_CONFIG_FILE="$(mktemp "${TMPDIR:-/tmp}/mise-plugin-cache.XXXXXX")"
+  write_buildkite_cache_config "$CACHE_CONFIG_FILE" "$install_args_raw"
+
+  echo "Restoring ${MISE_DIR} from Buildkite Cache"
+  (
+    cd "$WORKING_DIRECTORY"
+    buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE"
+  )
+}
+
 ensure_mise_config_present() {
   if [ -f "$WORKING_DIRECTORY/mise.toml" ] || [ -f "$WORKING_DIRECTORY/.mise.toml" ] || [ -f "$WORKING_DIRECTORY/.tool-versions" ]; then
     return
@@ -338,12 +406,18 @@ main() {
   require_cmd curl
   require_cmd tar
 
+  # Checked before any download so the cache key can include the mise config.
+  ensure_mise_config_present
+
+  CACHE_CONFIG_FILE=""
+  if truthy_plugin_cfg buildkite-cache; then
+    restore_buildkite_cache "$install_args_raw"
+  fi
+
   current_version="$(installed_version)"
   if [ -z "$current_version" ] || [ "$current_version" != "$VERSION" ]; then
     run_with_expanded_group_on_failure install_mise "$VERSION" "$PLATFORM"
   fi
-
-  ensure_mise_config_present
 
   run_mise --version
   if truthy_plugin_cfg install_system_packages; then
@@ -368,6 +442,10 @@ main() {
   append_export MISE_TRUSTED_CONFIG_PATHS "$WORKING_DIRECTORY"
   append_export MISE_YES "1"
   append_path_prepend "$MISE_BIN"
+  if [ -n "$CACHE_CONFIG_FILE" ]; then
+    append_export MISE_PLUGIN_BUILDKITE_CACHE_CONFIG "$CACHE_CONFIG_FILE"
+    append_export MISE_PLUGIN_BUILDKITE_CACHE_DIR "$WORKING_DIRECTORY"
+  fi
 
   export MISE_DATA_DIR="$MISE_DIR"
   export MISE_TRUSTED_CONFIG_PATHS="$WORKING_DIRECTORY"
