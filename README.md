@@ -80,6 +80,23 @@ before the normal `mise install`. On CI containers that run as root this
 installs without prompts; on non-root Linux agents, mise may use `sudo`
 according to its normal system package behavior.
 
+## URL Replacements
+
+Use `url-replacements` to send mise downloads through a mirror or proxy. The
+plugin exports the map as `MISE_URL_REPLACEMENTS`. See the mise
+[URL replacements docs](https://mise.jdx.dev/url-replacements.html) for the rule
+syntax. This option needs `jq` on the agent, and rule order is not kept.
+
+```yml
+steps:
+  - label: ":wrench: Test"
+    plugins:
+      - mise#v1.1.6:
+          url-replacements:
+            "https://github.com/": "https://mirror.example.com/github/"
+    command: go test ./...
+```
+
 ## Hosted Agent Cache Volumes
 
 ```yml
@@ -112,6 +129,7 @@ and the tool backend. Use separate data directories if you need isolation.
 - `cache-dir` (default: unset): directory to use for `MISE_DATA_DIR`. This is mainly useful on self-hosted agents with a persistent disk.
 - `install_args` (default: unset): arguments passed directly to `mise install`, such as `node pnpm` or `node@24 pnpm@10`. These are install-only arguments; command execution still uses the environment exported from the repository mise config.
 - `install_system_packages` (default: `false`): run `mise system install --yes` before `mise install`.
+- `url-replacements` (default: unset): map of mise [URL replacement](https://mise.jdx.dev/url-replacements.html) rules, exported as `MISE_URL_REPLACEMENTS`. Needs `jq` on the agent.
 
 The agent’s host `curl` and CA trust must be kept up to date for bootstrap downloads.
 The plugin does not upgrade explicitly pinned mise versions or audit tools selected
