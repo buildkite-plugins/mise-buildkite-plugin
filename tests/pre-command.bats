@@ -23,6 +23,7 @@ setup() {
   unset BUILDKITE_PLUGIN__INSTALL_ARGS
   unset BUILDKITE_PLUGIN__INSTALL_SYSTEM_PACKAGES
   unset BUILDKITE_COMPUTE_TYPE
+  export BUILDKITE_AGENT_NAME="agent-1"
   unset MISE_INSTALL_BARRIER_COUNT
   unset MISE_INSTALL_BARRIER_DIR
   unset MISE_MOCK_VERSION_OUTPUT
@@ -30,7 +31,14 @@ setup() {
   unset MISE_MOCK_LATEST_VERSION
   unset MISE_MOCK_CURL_LOG
   unset MISE_MOCK_FAIL_INSTALL
-  unset MISE_HOSTED_CACHE_VOLUME_ROOT
+  unset CACHE_MOCK_AGENT_VERSION
+  unset CACHE_MOCK_FAIL
+  unset CACHE_MOCK_RESTORE
+  unset BUILDKITE_COMMAND_EXIT_STATUS
+  unset MISE_BUILDKITE_CACHE_DIR
+  unset MISE_MOCK_LS_JSON
+  unset GOBIN
+  unset MISE_GO_SET_GOBIN
 }
 
 write_mise_mock() {
@@ -69,6 +77,15 @@ case "${cmd}" in
       echo "export TEST_ENV=ok"
       echo "export PATH=\"${MISE_DATA_DIR}/installs/go/1.0.0/bin:\$PATH\""
       echo "env pwd=${PWD} $*" >> "${log_file}"
+      echo "env go_set_gobin=${MISE_GO_SET_GOBIN:-}" >> "${log_file}"
+    else
+      exit 1
+    fi
+    ;;
+  ls)
+    if [ "${2:-}" = "--current" ] && [ "${3:-}" = "--json" ]; then
+      echo "ls pwd=${PWD} trusted=${MISE_TRUSTED_CONFIG_PATHS:-}" >> "${log_file}"
+      cat "${MISE_MOCK_LS_JSON:?}"
     else
       exit 1
     fi
@@ -343,21 +360,6 @@ MOCK
   grep -F "export MISE_DATA_DIR=${cache_dir}" "${BUILDKITE_ENV_FILE}"
 }
 
-@test "uses hosted cache volume automatically when available" {
-  hosted_cache_root="${TEST_TMPDIR}/hosted-cache"
-  unset MISE_DATA_DIR
-  export BUILDKITE_COMPUTE_TYPE="hosted"
-  export MISE_HOSTED_CACHE_VOLUME_ROOT="${hosted_cache_root}"
-  write_mise_mock "${hosted_cache_root}/mise"
-  printf 'go 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
-
-  run bash hooks/pre-command
-
-  [ "${status}" -eq 0 ]
-  grep -F "Using mise data dir: ${hosted_cache_root}/mise (Buildkite hosted agent cache volume)" <<< "${output}"
-  grep -F "export MISE_DATA_DIR=${hosted_cache_root}/mise" "${BUILDKITE_ENV_FILE}"
-}
-
 @test "fails when no mise config exists" {
   run bash hooks/pre-command
 
@@ -540,67 +542,322 @@ MOCK
 setup_cache_mock() {
   export CACHE_MOCK_LOG="${TEST_TMPDIR}/cache.log"
   : > "${CACHE_MOCK_LOG}"
+  CACHE_ROOT="$(cd "${TEST_TMPDIR}" && pwd -P)/.mise-buildkite-cache/${BUILDKITE_AGENT_NAME}"
 
   mkdir -p "${TEST_TMPDIR}/mock-bin"
   export PATH="${TEST_TMPDIR}/mock-bin:${PATH}"
 
-  # Restore copies a cached mise binary into the data dir, as a real cache hit would.
+  # A restore writes into the target relative to its working directory, as the agent does.
   cat > "${TEST_TMPDIR}/mock-bin/buildkite-agent" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 
-printf '%s %s MISE_VERSION=%s pwd=%s\n' "$1" "$2" "${MISE_VERSION:-}" "${PWD}" >> "${CACHE_MOCK_LOG:?}"
-cp "$4" "${TEST_TMPDIR}/cache-config.$2.yml"
-if [ "$2" = restore ] && [ -n "${CACHE_MOCK_RESTORE_DIR:-}" ]; then
-  mkdir -p "${CACHE_MOCK_RESTORE_DIR}/bin"
-  cp "${TEST_TMPDIR}/cached-mise" "${CACHE_MOCK_RESTORE_DIR}/bin/mise"
+if [ "$1" = --version ]; then
+  echo "buildkite-agent version ${CACHE_MOCK_AGENT_VERSION:-4.10.2+12345.abcdef}"
+  exit 0
+fi
+
+printf '%s pwd=%s libc=%s %s\n' "$2" "${PWD}" "${MISE_BUILDKITE_CACHE_LIBC:-}" "${*:3}" >> "${CACHE_MOCK_LOG:?}"
+if [ "$2" = restore ] && [ -n "${CACHE_MOCK_RESTORE:-}${CACHE_MOCK_FAIL:-}" ]; then
+  mkdir -p mise/installs/go/1.0.0 mise/plugins/zprint
+  : > mise/installs/go/1.0.0/restored
+  : > mise/plugins/zprint/restored
+fi
+if [ -n "${CACHE_MOCK_FAIL:-}" ]; then
+  exit 1
 fi
 MOCK
   chmod +x "${TEST_TMPDIR}/mock-bin/buildkite-agent"
+
+  # The cache key includes libc, so don't depend on the test host's (plugin-tester is musl).
+  printf '#!/usr/bin/env bash\necho "ldd (GNU libc) 2.39"\n' > "${TEST_TMPDIR}/mock-bin/ldd"
+  chmod +x "${TEST_TMPDIR}/mock-bin/ldd"
 }
 
-@test "cache restores mise keyed by the resolved version before installing" {
+@test "hosted agents restore tools through the agent-private root by default" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export CACHE_MOCK_RESTORE=1
   printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
-  printf 'lock\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.lock"
-  unset BUILDKITE_PLUGIN_MISE_VERSION
-  export BUILDKITE_PLUGIN_MISE_CACHE="true"
-  export MISE_MOCK_LATEST_VERSION="2026.11.4"
-  export MISE_MOCK_VERSION_OUTPUT="2026.11.4 linux-x64 (2026-11-05)"
-  cp "${MISE_DATA_DIR}/bin/mise" "${TEST_TMPDIR}/cached-mise"
-  rm -f "${MISE_DATA_DIR}/bin/mise"
-  export CACHE_MOCK_RESTORE_DIR="${MISE_DATA_DIR}"
-  setup_install_mocks
+  setup_cache_mock
+
+  # The agent passes variables the hook shell exports to later hooks.
+  run bash -c ". hooks/pre-command >/dev/null && env | grep -Fx 'MISE_BUILDKITE_CACHE_DIR=${CACHE_ROOT}'"
+
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${CACHE_MOCK_LOG}")" = "restore pwd=${CACHE_ROOT} libc=default --cache-config-file ${PWD}/buildkite-cache.yml --name mise" ]
+  [ "$(readlink "${MISE_DATA_DIR}/installs")" = "${CACHE_ROOT}/mise/installs" ]
+  [ "$(readlink "${MISE_DATA_DIR}/plugins")" = "${CACHE_ROOT}/mise/plugins" ]
+  [ -f "${MISE_DATA_DIR}/installs/go/1.0.0/restored" ]
+  [ -f "${MISE_DATA_DIR}/plugins/zprint/restored" ]
+  [ "$(readlink "${CACHE_ROOT}/src")" = "$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH}" && pwd -P)" ]
+  grep -Fx "export MISE_BUILDKITE_CACHE_DIR=${CACHE_ROOT}" "${BUILDKITE_ENV_FILE}"
+  grep -Fx "export MISE_BUILDKITE_CACHE_LIBC=default" "${BUILDKITE_ENV_FILE}"
+  grep -Fx "export MISE_DATA_DIR=${MISE_DATA_DIR}" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "cache keeps go install out of the cached installs" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+
+  run bash -c ". hooks/pre-command >/dev/null && [ \"\$GOBIN\" = '${CACHE_ROOT}/go/bin' ] && case \":\$PATH:\" in *':${CACHE_ROOT}/go/bin:'*) ;; *) exit 1 ;; esac"
+
+  [ "${status}" -eq 0 ]
+  [ -d "${CACHE_ROOT}/go/bin" ]
+  grep -Fx "env go_set_gobin=false" "${MISE_MOCK_LOG}"
+  grep -Fx "export MISE_GO_SET_GOBIN=false" "${BUILDKITE_ENV_FILE}"
+  grep -Fx "export GOBIN=${CACHE_ROOT}/go/bin" "${BUILDKITE_ENV_FILE}"
+  grep -Fx "export PATH=${CACHE_ROOT}/go/bin:\$PATH" "${BUILDKITE_ENV_FILE}"
+
+  # A GOBIN the job sets is kept.
+  : > "${BUILDKITE_ENV_FILE}"
+  export GOBIN="${TEST_TMPDIR}/my-gobin"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -Fx "export MISE_GO_SET_GOBIN=false" "${BUILDKITE_ENV_FILE}"
+  run grep -F "GOBIN=" "${BUILDKITE_ENV_FILE}"
+  [ "${output}" = "export MISE_GO_SET_GOBIN=false" ]
+}
+
+@test "musl agents restore with their own cache key" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+  printf '#!/usr/bin/env bash\necho "musl libc (x86_64)"\nexit 1\n' > "${TEST_TMPDIR}/mock-bin/ldd"
+  chmod +x "${TEST_TMPDIR}/mock-bin/ldd"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "restore pwd=${CACHE_ROOT} libc=musl " "${CACHE_MOCK_LOG}"
+  grep -Fx "export MISE_BUILDKITE_CACHE_LIBC=musl" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "cache false turns Buildkite Cache off on hosted agents" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export BUILDKITE_PLUGIN_MISE_CACHE="false"
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
   setup_cache_mock
 
   run bash hooks/pre-command
 
   [ "${status}" -eq 0 ]
-  [[ "${output}" != *"Downloading mise"* ]]
-  [ "$(cat "${CACHE_MOCK_LOG}")" = "cache restore MISE_VERSION=2026.11.4 pwd=${BUILDKITE_BUILD_CHECKOUT_PATH}
-cache save MISE_VERSION=2026.11.4 pwd=${BUILDKITE_BUILD_CHECKOUT_PATH}" ]
-  grep -Fx '      - { env: MISE_VERSION, fallback_limit: true }' "${TEST_TMPDIR}/cache-config.restore.yml"
-  grep -Fx '      - { checksum: ["mise.toml","mise.lock"] }' "${TEST_TMPDIR}/cache-config.restore.yml"
-  grep -Fx "      - '${MISE_DATA_DIR}'" "${TEST_TMPDIR}/cache-config.restore.yml"
-  cmp "${TEST_TMPDIR}/cache-config.restore.yml" "${TEST_TMPDIR}/cache-config.save.yml"
+  [ ! -s "${CACHE_MOCK_LOG}" ]
+  [ ! -e "${MISE_DATA_DIR}/installs" ]
+  run grep -F MISE_BUILDKITE_CACHE_DIR "${BUILDKITE_ENV_FILE}"
+  [ "${status}" -eq 1 ]
+}
+
+@test "cache true on self-hosted agents uses the agent-private root as the data dir" {
+  unset MISE_DATA_DIR
+  export BUILDKITE_PLUGIN_MISE_CACHE="true"
+  export BUILDKITE_PLUGIN_MISE_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/backend"
+  mkdir -p "${BUILDKITE_PLUGIN_MISE_DIR}"
+  printf 'go 1.0.0\n' > "${BUILDKITE_PLUGIN_MISE_DIR}/.tool-versions"
+  setup_cache_mock
+  write_mise_mock "${CACHE_ROOT}/mise"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "Using mise data dir: ${CACHE_ROOT}/mise (agent-private Buildkite Cache root)" <<< "${output}"
+  grep -F "restore pwd=${CACHE_ROOT} " "${CACHE_MOCK_LOG}"
+  [ "$(readlink "${CACHE_ROOT}/src")" = "$(cd "${BUILDKITE_PLUGIN_MISE_DIR}" && pwd -P)" ]
+  grep -Fx "export MISE_DATA_DIR=${CACHE_ROOT}/mise" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "skips Buildkite Cache where a restore could replace tools other jobs use" {
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+
+  # Self-hosted MISE_DATA_DIR may be shared between agents.
+  export BUILDKITE_PLUGIN_MISE_CACHE="true"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -F "Skipping Buildkite Cache: MISE_DATA_DIR is set" <<< "${output}"
+
+  # A hosted image's preset data dir that already has tools installed.
+  unset BUILDKITE_PLUGIN_MISE_CACHE
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  mkdir -p "${MISE_DATA_DIR}/installs/node/24.0.0"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -F "Skipping Buildkite Cache: ${MISE_DATA_DIR}/installs isn't empty" <<< "${output}"
+  [ -d "${MISE_DATA_DIR}/installs/node/24.0.0" ]
+
+  # A hosted image that ships plugins: installs restored without them could be broken.
+  rm -rf "${MISE_DATA_DIR}/installs"
+  mkdir -p "${MISE_DATA_DIR}/plugins/zprint"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -F "Skipping Buildkite Cache: ${MISE_DATA_DIR}/plugins isn't empty" <<< "${output}"
+  [ -d "${MISE_DATA_DIR}/plugins/zprint" ]
+  [ ! -L "${MISE_DATA_DIR}/installs" ]
+
+  [ ! -s "${CACHE_MOCK_LOG}" ]
+}
+
+@test "skips Buildkite Cache without an agent name" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  unset BUILDKITE_AGENT_NAME
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "Skipping Buildkite Cache: BUILDKITE_AGENT_NAME is not set" <<< "${output}"
+  [ ! -s "${CACHE_MOCK_LOG}" ]
+}
+
+@test "skips Buildkite Cache on agents older than v4.0.3" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export CACHE_MOCK_AGENT_VERSION="3.119.0+1.abc"
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "Skipping Buildkite Cache: buildkite-agent cache needs agent v4.0.3 or later" <<< "${output}"
+  [ ! -s "${CACHE_MOCK_LOG}" ]
+}
+
+@test "a failed restore installs tools from an empty directory without failing" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  export CACHE_MOCK_FAIL=1
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "Buildkite Cache restore failed" <<< "${output}"
+  [ -d "${CACHE_ROOT}/mise/installs" ]
+  [ -z "$(ls -A "${CACHE_ROOT}/mise/installs")" ]
+  [ -d "${CACHE_ROOT}/mise/plugins" ]
+  [ -z "$(ls -A "${CACHE_ROOT}/mise/plugins")" ]
   grep -F "install pwd=${BUILDKITE_BUILD_CHECKOUT_PATH} install --quiet" "${MISE_MOCK_LOG}"
 }
 
-@test "cache does not use the shared hosted cache volume" {
-  hosted_cache_root="${TEST_TMPDIR}/hosted-cache"
-  mkdir -p "${hosted_cache_root}"
-  unset MISE_DATA_DIR
-  export HOME="${TEST_TMPDIR}/home"
-  unset XDG_DATA_HOME
-  export BUILDKITE_COMPUTE_TYPE="hosted"
-  export MISE_HOSTED_CACHE_VOLUME_ROOT="${hosted_cache_root}"
-  export BUILDKITE_PLUGIN_MISE_CACHE="true"
-  write_mise_mock "${HOME}/.local/share/mise"
-  printf 'go 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+# Sets up the cache root as pre-command leaves it: data dir, installs, and src.
+setup_post_command() {
   setup_cache_mock
+  export MISE_DATA_DIR="${CACHE_ROOT}/mise"
+  write_mise_mock "${MISE_DATA_DIR}"
+  mkdir -p "${MISE_DATA_DIR}/installs"
+  ln -s "$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH}" && pwd -P)" "${CACHE_ROOT}/src"
+  export MISE_BUILDKITE_CACHE_DIR="${CACHE_ROOT}"
+  export MISE_BUILDKITE_CACHE_LIBC=default
+  export MISE_MOCK_LS_JSON="${TEST_TMPDIR}/ls.json"
+}
 
-  run bash hooks/pre-command
+install_version() {
+  mkdir -p "${MISE_DATA_DIR}/installs/$1/$2"
+}
+
+@test "post-command saves from the cache root only after a successful command" {
+  setup_post_command
+  install_version go 1.0.0
+  printf '{"go":[{"version":"1.0.0","install_path":"%s"}]}\n' "${MISE_DATA_DIR}/installs/go/1.0.0" > "${MISE_MOCK_LS_JSON}"
+
+  export BUILDKITE_COMMAND_EXIT_STATUS=1
+  run bash hooks/post-command
+  [ "${status}" -eq 0 ]
+  [ ! -s "${CACHE_MOCK_LOG}" ]
+  [ ! -s "${MISE_MOCK_LOG}" ]
+
+  export BUILDKITE_COMMAND_EXIT_STATUS=0
+  run bash hooks/post-command
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${CACHE_MOCK_LOG}")" = "save pwd=${CACHE_ROOT} libc=default --cache-config-file ${PWD}/buildkite-cache.yml --name mise" ]
+
+  export CACHE_MOCK_FAIL=1
+  run bash hooks/post-command
+  [ "${status}" -eq 0 ]
+  grep -F "Buildkite Cache save failed" <<< "${output}"
+}
+
+@test "post-command prunes installs the mise config doesn't use before saving" {
+  setup_post_command
+  checkout="$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH}" && pwd -P)"
+  installs="${MISE_DATA_DIR}/installs"
+  install_version go 1.27.3
+  install_version go 1.26.3
+  ln -s ./1.27.3 "${installs}/go/1.27"
+  ln -s ./1.26.3 "${installs}/go/1.26"
+  : > "${installs}/go/.mise.backend.toml"
+  install_version node 24.0.0
+  install_version shellcheck 0.12.0
+  : > "${installs}/.mise-installs.toml"
+  plugins="${MISE_DATA_DIR}/plugins"
+  # An asdf tool the config uses, with its plugin, and a plugin it doesn't use.
+  install_version asdf-mise-plugins-mise-zprint 1.2.9
+  printf 'full = "asdf:mise-plugins/mise-zprint"\n' > "${installs}/asdf-mise-plugins-mise-zprint/.mise.backend.toml"
+  mkdir -p "${plugins}/asdf-mise-plugins-mise-zprint" "${plugins}/asdf-mise-plugins-mise-dotnet"
+  # mise reports install paths through the data dir, which may be a symlink on hosted agents.
+  cat > "${MISE_MOCK_LS_JSON}" <<JSON
+{
+  "go": [{"version": "1.27.3", "install_path": "${installs}/go/1.27.3", "installed": true}],
+  "shellcheck": [{"version": "0.12.0", "install_path": "${installs}/shellcheck/0.12.0", "installed": true}],
+  "asdf:mise-plugins/mise-zprint": [{"version": "1.2.9", "install_path": "${installs}/asdf-mise-plugins-mise-zprint/1.2.9", "installed": true}]
+}
+JSON
+  export BUILDKITE_COMMAND_EXIT_STATUS=0
+
+  run bash hooks/post-command
 
   [ "${status}" -eq 0 ]
-  grep -F "Using mise data dir: ${HOME}/.local/share/mise (HOME fallback)" <<< "${output}"
-  grep -Fx "      - '${HOME}/.local/share/mise'" "${TEST_TMPDIR}/cache-config.restore.yml"
+  grep -Fx "ls pwd=${checkout} trusted=${checkout}" "${MISE_MOCK_LOG}"
+  [ -d "${installs}/go/1.27.3" ]
+  [ -L "${installs}/go/1.27" ]
+  [ -f "${installs}/go/.mise.backend.toml" ]
+  [ -d "${installs}/shellcheck/0.12.0" ]
+  [ -f "${installs}/.mise-installs.toml" ]
+  [ ! -e "${installs}/go/1.26.3" ]
+  [ ! -L "${installs}/go/1.26" ]
+  [ ! -e "${installs}/node" ]
+  grep -F "Not caching node/24.0.0: the mise config doesn't use it" <<< "${output}"
+  [ -d "${installs}/asdf-mise-plugins-mise-zprint/1.2.9" ]
+  [ -d "${plugins}/asdf-mise-plugins-mise-zprint" ]
+  [ ! -e "${plugins}/asdf-mise-plugins-mise-dotnet" ]
+  grep -F "save pwd=${CACHE_ROOT} " "${CACHE_MOCK_LOG}"
+}
+
+@test "post-command doesn't cache an asdf or vfox install without its plugin" {
+  setup_post_command
+  installs="${MISE_DATA_DIR}/installs"
+  install_version zprint 1.2.9
+  printf 'full = "asdf:mise-plugins/mise-zprint"\n' > "${installs}/zprint/.mise.backend.toml"
+  install_version go 1.27.3
+  printf 'full = "core:go"\n' > "${installs}/go/.mise.backend.toml"
+  cat > "${MISE_MOCK_LS_JSON}" <<JSON
+{
+  "zprint": [{"install_path": "${installs}/zprint/1.2.9"}],
+  "go": [{"install_path": "${installs}/go/1.27.3"}]
+}
+JSON
+  export BUILDKITE_COMMAND_EXIT_STATUS=0
+
+  run bash hooks/post-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "Not caching zprint: its plugin isn't in ${MISE_DATA_DIR}/plugins" <<< "${output}"
+  [ ! -e "${installs}/zprint" ]
+  [ -d "${installs}/go/1.27.3" ]
+  grep -F "save pwd=${CACHE_ROOT} " "${CACHE_MOCK_LOG}"
+}
+
+@test "post-command keeps installs and skips the save when mise reports no tools" {
+  setup_post_command
+  install_version go 1.27.3
+  printf '{}\n' > "${MISE_MOCK_LS_JSON}"
+  export BUILDKITE_COMMAND_EXIT_STATUS=0
+
+  run bash hooks/post-command
+
+  [ "${status}" -eq 0 ]
+  grep -F "Skipping mise Buildkite Cache save" <<< "${output}"
+  [ -d "${MISE_DATA_DIR}/installs/go/1.27.3" ]
+  [ ! -s "${CACHE_MOCK_LOG}" ]
 }

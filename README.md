@@ -80,21 +80,12 @@ before the normal `mise install`. On CI containers that run as root this
 installs without prompts; on non-root Linux agents, mise may use `sudo`
 according to its normal system package behavior.
 
-## Hosted Agent Cache Volumes
-
-```yml
-cache: ".buildkite/cache-volume"
-
-steps:
-  - label: ":wrench: Test"
-    plugins:
-      - mise#v1.1.6: ~
-    command: go test ./...
-```
-
-When running on Buildkite hosted agents, the plugin automatically uses `/cache/bkcache/mise` as `MISE_DATA_DIR` if a cache volume is attached. Buildkite only mounts that volume when the pipeline or step defines `cache`, so you still need to request one in `pipeline.yml`.
-
 ## Buildkite Cache
+
+On Buildkite hosted agents, the plugin restores the tools mise installs from
+[Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache) before
+`mise install`, and saves them after the command succeeds. Elsewhere it's
+opt-in:
 
 ```yml
 steps:
@@ -105,29 +96,60 @@ steps:
     command: go test ./...
 ```
 
-With `cache: true`, the plugin saves and restores the mise data dir with
-[Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache). It
-generates its own cache config, so the repository doesn't need a
-`.buildkite/cache.yml`. The cache key is made of:
+Set `cache: false` to turn it off on hosted agents.
 
-- the mise platform, such as `linux-x64` or `linux-x64-musl`
-- the mise version the plugin installs, including the version `latest` resolves to
-- a checksum of whichever of `mise.toml`, `.mise.toml`, `.tool-versions`, `mise.lock` and `.mise.lock` exist in `dir`
+The cache config is [`buildkite-cache.yml`](buildkite-cache.yml) in this
+repository, so your repository doesn't need its own. It caches the `installs`
+and `plugins` directories of the mise data dir together, since asdf and vfox
+tools need their plugins. The key is the agent's OS, architecture, and libc
+(musl or not), and a checksum of the mise config and lock files in `dir` (`mise.toml`,
+`.mise.toml`, `mise.lock`, `.tool-versions`, and other `*mise*.toml` files).
+A config change restores the newest entry for the same OS, architecture, and libc,
+and `mise install` adds only what changed.
 
-The mise version is the fallback limit. A new mise version starts with an empty
-cache, while a config or lockfile change restores the newest cache for the same
-mise version, and `mise install` adds only what changed.
+A restore deletes its target first, so the plugin only caches a directory no
+other job can be using:
 
-The hook restores the cache before checking the mise binary, so a warm cache
-needs no download from GitHub. It saves the cache after `mise install`. Saving
-is skipped when the exact key already exists, and cache misses or errors don't
-fail the build. Use [cache registry policies](https://buildkite.com/docs/pipelines/configure/cache#manage-cache-registries-configure-a-cache-policy)
+- Without `MISE_DATA_DIR` or `cache-dir`, the data dir is
+  `.mise-buildkite-cache/<agent name>/mise` beside the checkout. That directory
+  belongs to the agent: it persists between the agent's jobs, and the agent runs
+  one job at a time. Without `BUILDKITE_AGENT_NAME`, the plugin skips the cache.
+- Hosted images preset `MISE_DATA_DIR`. Each hosted job has its own instance, so
+  the plugin links `$MISE_DATA_DIR/installs` and `$MISE_DATA_DIR/plugins` to
+  the agent-private directory, unless the image already has files in either.
+- Setting `cache-dir`, or `MISE_DATA_DIR` on a self-hosted agent, turns
+  Buildkite Cache off, because those directories may be shared.
+
+Before saving, the plugin deletes installed tool versions and plugins that the
+mise config in `dir` doesn't use, according to `mise ls --current`. It also
+leaves out an asdf or vfox tool whose plugin is missing, so a restore never
+brings back a tool without its plugin. A fallback restore can
+bring in other configs' tools, so this stops entries growing with every version
+they inherit. Tools the config doesn't list aren't cached, such as a Go that
+the setup-go plugin installs into the mise data dir, so list Go in `mise.toml`
+or `.tool-versions` to cache it.
+
+mise normally points `GOBIN` at the Go install, so `go install` would write
+tools into the cached installs. With Buildkite Cache on, the plugin sets
+`MISE_GO_SET_GOBIN=false` and, unless the job sets `GOBIN`, exports `GOBIN` as
+`.mise-buildkite-cache/<agent name>/go/bin` and adds it to `PATH`. Tools that
+`go install` writes there aren't cached.
+
+Cache misses, failed restores and saves, and cache registry policy refusals
+don't fail the build. A failed command skips the save. Use
+[cache registry policies](https://buildkite.com/docs/pipelines/configure/cache#manage-cache-registries-configure-a-cache-policy)
 to control which builds can save entries that other builds restore.
 
-Requirements and caveats:
+Buildkite Cache needs clustered agents on Buildkite agent v4.0.3 or later; the
+plugin skips it on older agents. Self-hosted agents also need
+`BUILDKITE_AGENT_CACHE_STORE_URL`. Tools whose installs record absolute paths,
+such as Python virtual environments, may not work when restored on a
+self-hosted agent with a different build path.
 
-- Jobs must run on clustered agents with Buildkite agent v4.0.3 or later. Self-hosted agents also need `BUILDKITE_AGENT_CACHE_STORE_URL`.
-- A restore replaces the whole data dir. The hosted agent cache volume is shared between jobs, so `cache: true` doesn't use it. Don't point `MISE_DATA_DIR` or `cache-dir` at a directory that concurrent jobs share, such as when several agents on one host run as the same user.
+The [setup-go plugin](https://github.com/buildkite-plugins/setup-go-buildkite-plugin)
+reuses the mise this plugin puts on the `PATH`, and doesn't install Go when the
+`go` on the `PATH` is already the requested version, so list Go in this plugin's
+config to cache it here.
 
 ## Concurrent Jobs
 
@@ -144,7 +166,7 @@ and the tool backend. Use separate data directories if you need isolation.
 
 - `version` (default: `latest`): mise version to install. `latest` is resolved on each hook invocation; a cached binary is replaced when its version differs. Explicit pins are honored, including older versions.
 - `dir` (default: checkout directory): directory where `mise install` and `mise env` run.
-- `cache` (default: `false`): save and restore the mise data dir with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
+- `cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save installed tools with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `cache-dir` (default: unset): directory to use for `MISE_DATA_DIR`. This is mainly useful on self-hosted agents with a persistent disk.
 - `install_args` (default: unset): arguments passed directly to `mise install`, such as `node pnpm` or `node@24 pnpm@10`. These are install-only arguments; command execution still uses the environment exported from the repository mise config.
 - `install_system_packages` (default: `false`): run `mise system install --yes` before `mise install`.

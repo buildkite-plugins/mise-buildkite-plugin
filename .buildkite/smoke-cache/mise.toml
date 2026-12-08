@@ -1,0 +1,3 @@
+# Only the Buildkite Cache smoke steps use this config, so they own its cache key.
+[tools]
+shellcheck = "0.12.0"

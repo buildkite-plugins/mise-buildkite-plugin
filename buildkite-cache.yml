@@ -1,0 +1,28 @@
+# Buildkite Cache configuration used by the `cache` option.
+#
+# The hooks run `buildkite-agent cache restore` and `cache save` from the
+# plugin's agent-private cache root (.mise-buildkite-cache/<agent name> beside
+# the checkout), so the target paths are relative to it and the same on every
+# agent. `src` in that root is a symlink to the plugin's working directory
+# (`dir`), so the checksum patterns hash the repository's mise config.
+caches:
+  # Every tool mise installed, with the plugins asdf and vfox tools need. A
+  # config or lockfile change falls back to the newest entry for the same OS,
+  # arch, and libc, and `mise install` adds what's new.
+  # On hosted agents, where the image presets MISE_DATA_DIR, pre-command links
+  # its installs and plugins directories here.
+  - name: mise
+    cache_key:
+      - mise_installs_plugins_v3
+      - agent: os
+      - agent: arch
+      # musl or default, set by pre-command, since glibc and musl tool builds differ.
+      - env: MISE_BUILDKITE_CACHE_LIBC
+        fallback_limit: true
+      # Globs, because a literal path that doesn't exist is an error. The part
+      # only needs one file to match, and pre-command requires a mise config.
+      - checksum: ["src/*mise*.toml", "src/*mise*.lock", "src/.tool-version[s]"]
+    target_paths:
+      - mise/installs
+      # asdf and vfox tools need their plugins, for example to find their bins.
+      - mise/plugins

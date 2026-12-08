@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Set by pre-command only when it restored mise tools from Buildkite Cache.
+cache_dir="${MISE_BUILDKITE_CACHE_DIR:-}"
+if [ -z "$cache_dir" ]; then
+  exit 0
+fi
+
+# A failed command may have left half-written or tampered installs.
+if [ "${BUILDKITE_COMMAND_EXIT_STATUS:-}" != "0" ]; then
+  echo "Skipping mise Buildkite Cache save: the command exited with ${BUILDKITE_COMMAND_EXIT_STATUS:-unknown status}"
+  exit 0
+fi
+
+resolve_dir() {
+  (cd -P "$1" 2>/dev/null && pwd -P)
+}
+
+# Removes installs and plugins the config in `dir` doesn't use, so an entry
+# restored through the fallback doesn't carry other configs' tools into the
+# next save. The in-use set comes from `mise ls --current` rather than
+# `mise prune`, because mise's record of tracked configs persists on
+# self-hosted agents. Version aliases (symlinks such as go/1.27) stay when they
+# point at a kept version.
+prune_unused() {
+  local installs="${cache_dir}/mise/installs"
+  local plugins="${cache_dir}/mise/plugins"
+  local plugin
+  local dir
+  local current
+  local path
+  local tool
+  local entry
+  local resolved
+  local keep_tool
+  # Newline-separated, since macOS's system Bash 3.2 has no associative arrays.
+  local keep=""
+
+  dir="$(resolve_dir "${cache_dir}/src")"
+  [ -n "$dir" ] || return 1
+
+  current="$(cd "$dir" && MISE_TRUSTED_CONFIG_PATHS="$dir" "${MISE_DATA_DIR:?}/bin/mise" ls --current --json)" || return 1
+  while IFS= read -r path; do
+    resolved="$(resolve_dir "$path")"
+    if [ -n "$resolved" ]; then
+      keep="${keep}${resolved}"$'\n'
+    fi
+  done < <(grep -oE '"install_path":[[:space:]]*"[^"]*"' <<< "$current" | sed -E 's/^"install_path":[[:space:]]*"(.*)"$/\1/')
+
+  if [ -z "$keep" ]; then
+    echo "mise ls --current found no installed tools in ${dir}" >&2
+    return 1
+  fi
+
+  for tool in "$installs"/*/; do
+    tool="${tool%/}"
+    [ -d "$tool" ] || continue
+    keep_tool=false
+    for entry in "$tool"/*; do
+      [ -e "$entry" ] || [ -L "$entry" ] || continue
+      resolved="$(resolve_dir "$entry")"
+      if [ -n "$resolved" ] && grep -Fxq -- "$resolved" <<< "$keep"; then
+        keep_tool=true
+      else
+        echo "Not caching ${entry#"${installs}/"}: the mise config doesn't use it"
+        rm -rf "$entry"
+      fi
+    done
+    if [ "$keep_tool" = false ]; then
+      rm -rf "$tool"
+    fi
+  done
+
+  # A plugin's directory has the same name as the installs directory of the
+  # tool that uses it.
+  for plugin in "$plugins"/*/; do
+    plugin="${plugin%/}"
+    [ -d "$plugin" ] || continue
+    if [ ! -d "${installs}/$(basename "$plugin")" ]; then
+      echo "Not caching plugin $(basename "$plugin"): the mise config doesn't use it"
+      rm -rf "$plugin"
+    fi
+  done
+
+  # An asdf or vfox install restored without its plugin can be missing from
+  # PATH, so don't cache one whose plugin isn't here.
+  for tool in "$installs"/*/; do
+    tool="${tool%/}"
+    [ -d "$tool" ] || continue
+    if grep -Eqs '(^full = "|"full": *")(asdf|vfox)' "${tool}/.mise.backend.toml" "${tool}/.mise.backend.json" &&
+      [ ! -d "${plugins}/$(basename "$tool")" ]; then
+      echo "Not caching $(basename "$tool"): its plugin isn't in ${plugins}"
+      rm -rf "$tool"
+    fi
+  done
+}
+
+config_file="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/buildkite-cache.yml"
+
+echo "~~~ :mise: Save mise tools to Buildkite Cache"
+if ! prune_unused; then
+  echo "Skipping mise Buildkite Cache save: couldn't work out which installs the mise config uses" >&2
+  exit 0
+fi
+
+# The agent keeps a hook's working directory for later hooks and artifact
+# uploads, so change it only in a subshell.
+if ! (cd "$cache_dir" && buildkite-agent cache save --cache-config-file "$config_file" --name mise); then
+  echo "Buildkite Cache save failed; continuing without it" >&2
+fi
