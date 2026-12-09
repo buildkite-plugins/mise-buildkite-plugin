@@ -17,7 +17,7 @@ This plugin is intentionally small:
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           version: 2026.10.17
     command: go test ./...
 ```
@@ -28,7 +28,7 @@ steps:
 steps:
   - label: ":wrench: Test backend"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           dir: backend
     command: go test ./...
 ```
@@ -42,7 +42,7 @@ arguments directly to `mise install`:
 steps:
   - label: ":react: Frontend"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           install_args: node pnpm
     command: pnpm test
 ```
@@ -70,7 +70,7 @@ system packages can mutate the agent host or container.
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           install_system_packages: true
     command: go test ./...
 ```
@@ -91,7 +91,7 @@ agents and opt-in elsewhere:
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           buildkite-cache: true
     command: go test ./...
 ```
@@ -100,6 +100,7 @@ Set `buildkite-cache: false` to turn it off.
 
 - It caches the tools and plugins that mise uses in `dir`, so list every tool you want cached there, including Go when you use the [setup-go plugin](https://github.com/buildkite-plugins/setup-go-buildkite-plugin).
 - Tools from `go install` aren't cached.
+- Versions pinned in `install_args`, such as `node@24`, are cached only when the mise config uses the same version.
 - Cache misses and errors don't fail the build. Use [cache registry policies](https://buildkite.com/docs/pipelines/configure/cache#manage-cache-registries-configure-a-cache-policy) to control which builds can save.
 - It needs Buildkite agent v4.0.3 or later; self-hosted agents also need `BUILDKITE_AGENT_CACHE_STORE_URL`.
 - It's off when you set `cache-dir`, or `MISE_DATA_DIR` on a self-hosted agent.

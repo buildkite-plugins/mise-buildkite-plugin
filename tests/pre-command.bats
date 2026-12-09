@@ -558,6 +558,7 @@ if [ "$1" = --version ]; then
 fi
 
 printf '%s pwd=%s libc=%s %s\n' "$2" "${PWD}" "${MISE_BUILDKITE_CACHE_LIBC:-}" "${*:3}" >> "${CACHE_MOCK_LOG:?}"
+printf '%s install_args=[%s]\n' "$2" "${MISE_BUILDKITE_CACHE_INSTALL_ARGS-unset}" >> "${CACHE_MOCK_LOG}.env"
 if [ "$2" = restore ] && [ -n "${CACHE_MOCK_RESTORE:-}${CACHE_MOCK_FAIL:-}" ]; then
   mkdir -p mise/installs/go/1.0.0 mise/plugins/zprint
   : > mise/installs/go/1.0.0/restored
@@ -617,6 +618,25 @@ MOCK
   grep -Fx "export MISE_GO_SET_GOBIN=false" "${BUILDKITE_ENV_FILE}"
   run grep -F "GOBIN=" "${BUILDKITE_ENV_FILE}"
   [ "${output}" = "export MISE_GO_SET_GOBIN=false" ]
+}
+
+@test "the cache key includes install_args, \"all\" when unset" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[all]" ]
+  grep -Fx "export MISE_BUILDKITE_CACHE_INSTALL_ARGS=all" "${BUILDKITE_ENV_FILE}"
+
+  : > "${CACHE_MOCK_LOG}.env"
+  : > "${BUILDKITE_ENV_FILE}"
+  export BUILDKITE_PLUGIN_MISE_INSTALL_ARGS="node pnpm"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[node pnpm]" ]
+  grep -Fx 'export MISE_BUILDKITE_CACHE_INSTALL_ARGS=node\ pnpm' "${BUILDKITE_ENV_FILE}"
 }
 
 @test "musl agents restore with their own cache key" {

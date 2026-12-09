@@ -430,6 +430,10 @@ main() {
   required_version_raw="$(plugin_cfg_default version latest)"
   dir_cfg="$(plugin_cfg dir)"
   install_args_raw="$(plugin_cfg install_args)"
+  # Part of the cache key, so steps that install different tools from one
+  # config don't share an entry. Buildkite Cache rejects an empty key part, so
+  # "all" (every tool in the config) stands for unset.
+  export MISE_BUILDKITE_CACHE_INSTALL_ARGS="${install_args_raw:-all}"
 
   if [ -n "$dir_cfg" ]; then
     WORKING_DIRECTORY="$dir_cfg"
@@ -490,6 +494,7 @@ main() {
     append_export MISE_BUILDKITE_CACHE_DIR "$CACHE_ROOT"
     export MISE_BUILDKITE_CACHE_DIR="$CACHE_ROOT"
     append_export MISE_BUILDKITE_CACHE_LIBC "$MISE_BUILDKITE_CACHE_LIBC"
+    append_export MISE_BUILDKITE_CACHE_INSTALL_ARGS "$MISE_BUILDKITE_CACHE_INSTALL_ARGS"
   fi
 
   append_export MISE_DATA_DIR "$MISE_DIR"
