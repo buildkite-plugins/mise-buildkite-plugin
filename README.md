@@ -80,19 +80,31 @@ before the normal `mise install`. On CI containers that run as root this
 installs without prompts; on non-root Linux agents, mise may use `sudo`
 according to its normal system package behavior.
 
-## Hosted Agent Cache Volumes
+## Buildkite Cache
+
+The plugin restores installed tools from
+[Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache) and
+saves them after the command succeeds. It's on by default on Buildkite hosted
+agents and opt-in elsewhere:
 
 ```yml
-cache: ".buildkite/cache-volume"
-
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.6: ~
+      - mise#v1.1.6:
+          buildkite-cache: true
     command: go test ./...
 ```
 
-When running on Buildkite hosted agents, the plugin automatically uses `/cache/bkcache/mise` as `MISE_DATA_DIR` if a cache volume is attached. Buildkite only mounts that volume when the pipeline or step defines `cache`, so you still need to request one in `pipeline.yml`.
+Set `buildkite-cache: false` to turn it off.
+
+- It caches the tools and plugins that mise uses in `dir`, so list every tool you want cached there, including Go when you use the [setup-go plugin](https://github.com/buildkite-plugins/setup-go-buildkite-plugin).
+- Tools from `go install` aren't cached.
+- Cache misses and errors don't fail the build. Use [cache registry policies](https://buildkite.com/docs/pipelines/configure/cache#manage-cache-registries-configure-a-cache-policy) to control which builds can save.
+- It needs Buildkite agent v4.0.3 or later; self-hosted agents also need `BUILDKITE_AGENT_CACHE_STORE_URL`.
+- It's off when you set `cache-dir`, or `MISE_DATA_DIR` on a self-hosted agent.
+
+The plugin no longer uses the hosted agent cache volume (`/cache/bkcache`).
 
 ## Concurrent Jobs
 
@@ -109,6 +121,7 @@ and the tool backend. Use separate data directories if you need isolation.
 
 - `version` (default: `latest`): mise version to install. `latest` is resolved on each hook invocation; a cached binary is replaced when its version differs. Explicit pins are honored, including older versions.
 - `dir` (default: checkout directory): directory where `mise install` and `mise env` run.
+- `buildkite-cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save installed tools with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `cache-dir` (default: unset): directory to use for `MISE_DATA_DIR`. This is mainly useful on self-hosted agents with a persistent disk.
 - `install_args` (default: unset): arguments passed directly to `mise install`, such as `node pnpm` or `node@24 pnpm@10`. These are install-only arguments; command execution still uses the environment exported from the repository mise config.
 - `install_system_packages` (default: `false`): run `mise system install --yes` before `mise install`.

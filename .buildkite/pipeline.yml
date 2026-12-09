@@ -18,5 +18,26 @@ steps:
       - ./:
           dir: .buildkite/smoke
 
+  # Buildkite Cache is on by default only on hosted agents, so set it here.
+  - label: ":recycle: Buildkite Cache smoke test: save"
+    key: cache-smoke-save
+    command: "cd .buildkite/smoke-cache && ./check.sh save"
+    plugins:
+      - ./:
+          dir: .buildkite/smoke-cache
+          buildkite-cache: true
+
+  - label: ":recycle: Buildkite Cache smoke test: restore"
+    depends_on: cache-smoke-save
+    command: "cd .buildkite/smoke-cache && ./check.sh restore"
+    # Exit status 2 means nothing was restored, which a cache registry policy
+    # that refuses saves from this branch also causes.
+    soft_fail:
+      - exit_status: 2
+    plugins:
+      - ./:
+          dir: .buildkite/smoke-cache
+          buildkite-cache: true
+
   - label: ":shell: Shellcheck"
     command: 'docker run --rm -v "$$PWD:/workdir" -w /workdir koalaman/shellcheck-alpine:v0.11.0 shellcheck hooks/*'

@@ -3,6 +3,8 @@ set -euo pipefail
 
 echo "~~~ :mise: Setup mise"
 
+CACHE_CONFIG_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/buildkite-cache.yml"
+
 plugin_cfg() {
   local key
   local local_var_name
@@ -93,13 +95,8 @@ cleanup_install_mise() {
   rm -rf "$2"
 }
 
-hosted_cache_volume_root() {
-  printf '%s' "${MISE_HOSTED_CACHE_VOLUME_ROOT:-/cache/bkcache}"
-}
-
 resolve_mise_dir() {
   local cache_dir_cfg
-  local hosted_cache_root
 
   if [ -n "${MISE_DATA_DIR:-}" ]; then
     MISE_DIR_SOURCE="MISE_DATA_DIR environment variable"
@@ -114,10 +111,9 @@ resolve_mise_dir() {
     return
   fi
 
-  hosted_cache_root="$(hosted_cache_volume_root)"
-  if [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ] && [ -d "$hosted_cache_root" ] && [ -w "$hosted_cache_root" ]; then
-    MISE_DIR_SOURCE="Buildkite hosted agent cache volume"
-    MISE_DIR="${hosted_cache_root}/mise"
+  if [ -n "$CACHE_ROOT" ]; then
+    MISE_DIR_SOURCE="agent-private Buildkite Cache root"
+    MISE_DIR="${CACHE_ROOT}/mise"
     return
   fi
 
@@ -295,6 +291,126 @@ run_with_expanded_group_on_failure() {
   return "$exit_code"
 }
 
+# Buildkite Cache is on by default on hosted agents and opt-in elsewhere.
+cache_requested() {
+  local value
+
+  value="$(plugin_cfg buildkite-cache)"
+  case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
+    "")
+      [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ]
+      ;;
+    0|false|no|off)
+      return 1
+      ;;
+    1|true|yes|on)
+      return 0
+      ;;
+    *)
+      echo "Invalid boolean value for buildkite-cache: ${value}" >&2
+      exit 1
+      ;;
+  esac
+}
+
+# Agents from v3.119.0 have a `cache` command, but with other flags and config,
+# so check the version rather than the command.
+agent_supports_buildkite_cache() {
+  local version
+
+  command -v buildkite-agent >/dev/null 2>&1 || return 1
+  version="$(buildkite-agent --version 2>/dev/null | sed -nE 's/.*version ([0-9]+)\.([0-9]+)\.([0-9]+).*/\1 \2 \3/p')"
+  [ -n "$version" ] && awk '{ exit !($1 > 4 || ($1 == 4 && ($2 > 0 || $3 >= 3))) }' <<< "$version"
+}
+
+# A restore deletes its target before extracting, so Buildkite Cache only
+# manages a directory in an agent-private root beside the checkout. The root
+# includes the agent name, because custom checkout paths can share a parent
+# directory, and an agent runs one job at a time, so no other job uses the
+# root while this one runs.
+resolve_cache_root() {
+  local checkout
+
+  CACHE_ROOT=""
+  if ! cache_requested; then
+    return
+  fi
+
+  if [ -n "$(plugin_cfg cache-dir)" ]; then
+    echo "Skipping Buildkite Cache: cache-dir is set"
+    return
+  fi
+
+  # Hosted images preset MISE_DATA_DIR, which link_data_dir_into_cache_root handles.
+  if [ -n "${MISE_DATA_DIR:-}" ] && [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" != "hosted" ]; then
+    echo "Skipping Buildkite Cache: MISE_DATA_DIR is set"
+    return
+  fi
+
+  if [ -z "${BUILDKITE_AGENT_NAME:-}" ]; then
+    echo "Skipping Buildkite Cache: BUILDKITE_AGENT_NAME is not set"
+    return
+  fi
+
+  if ! agent_supports_buildkite_cache; then
+    echo "Skipping Buildkite Cache: buildkite-agent cache needs agent v4.0.3 or later" >&2
+    return
+  fi
+
+  checkout="$(cd "${BUILDKITE_BUILD_CHECKOUT_PATH:-$WORKING_DIRECTORY}" && pwd -P)"
+  CACHE_ROOT="$(dirname "$checkout")/.mise-buildkite-cache/${BUILDKITE_AGENT_NAME}"
+  mkdir -p "${CACHE_ROOT}/mise/installs" "${CACHE_ROOT}/mise/plugins"
+}
+
+# Hosted images preset MISE_DATA_DIR (for example /mise), which
+# buildkite-cache.yml can't name. Each hosted job has its own instance, so link
+# its installs and plugins directories into the cache root. A restore replaces
+# both, and installs need their plugins, so only do this when both are empty.
+link_data_dir_into_cache_root() {
+  local name
+
+  if [ -z "$CACHE_ROOT" ] || [ "$MISE_DIR" = "${CACHE_ROOT}/mise" ]; then
+    return
+  fi
+
+  for name in installs plugins; do
+    if [ -n "$(ls -A "${MISE_DIR}/${name}" 2>/dev/null)" ]; then
+      echo "Skipping Buildkite Cache: ${MISE_DIR}/${name} isn't empty, and a restore would replace it"
+      CACHE_ROOT=""
+      return
+    fi
+  done
+
+  mkdir -p "$MISE_DIR"
+  for name in installs plugins; do
+    rm -rf "${MISE_DIR:?}/${name}"
+    ln -s "${CACHE_ROOT}/mise/${name}" "${MISE_DIR}/${name}"
+  done
+}
+
+# Restores the mise installs and plugins before `mise install`. The cache
+# commands run from the cache root, where `src` links to the working directory
+# for the checksum patterns in buildkite-cache.yml. The post-command hook saves
+# the same cache.
+restore_cache() {
+  ln -sfn "$(cd "$WORKING_DIRECTORY" && pwd -P)" "${CACHE_ROOT}/src"
+  # The agent's os and arch don't tell glibc from musl, whose tool builds differ.
+  if [[ "$PLATFORM" == *-musl ]]; then
+    export MISE_BUILDKITE_CACHE_LIBC=musl
+  else
+    export MISE_BUILDKITE_CACHE_LIBC=default
+  fi
+
+  echo "~~~ :recycle: Restore mise tools from Buildkite Cache"
+  if ! (cd "$CACHE_ROOT" && buildkite-agent cache restore --cache-config-file "$CACHE_CONFIG_FILE" --name mise); then
+    # A failed restore can leave a partly extracted directory, so start empty.
+    echo "Buildkite Cache restore failed; installing tools without it" >&2
+    rm -rf "${CACHE_ROOT}/mise/installs" "${CACHE_ROOT}/mise/plugins"
+    mkdir -p "${CACHE_ROOT}/mise/installs" "${CACHE_ROOT}/mise/plugins"
+  fi
+  echo "~~~ :mise: Install mise tools"
+}
+
 ensure_mise_config_present() {
   if [ -f "$WORKING_DIRECTORY/mise.toml" ] || [ -f "$WORKING_DIRECTORY/.mise.toml" ] || [ -f "$WORKING_DIRECTORY/.tool-versions" ]; then
     return
@@ -321,6 +437,7 @@ main() {
     WORKING_DIRECTORY="${BUILDKITE_BUILD_CHECKOUT_PATH:-${PWD}}"
   fi
 
+  resolve_cache_root
   resolve_mise_dir
   MISE_BIN="${MISE_DIR}/bin"
   MISE_BINARY="${MISE_BIN}/mise"
@@ -337,13 +454,17 @@ main() {
   PLATFORM="$(detect_platform)"
   require_cmd curl
   require_cmd tar
+  ensure_mise_config_present
+
+  link_data_dir_into_cache_root
+  if [ -n "$CACHE_ROOT" ]; then
+    restore_cache
+  fi
 
   current_version="$(installed_version)"
   if [ -z "$current_version" ] || [ "$current_version" != "$VERSION" ]; then
     run_with_expanded_group_on_failure install_mise "$VERSION" "$PLATFORM"
   fi
-
-  ensure_mise_config_present
 
   run_mise --version
   if truthy_plugin_cfg install_system_packages; then
@@ -364,6 +485,13 @@ main() {
     exit 1
   fi
 
+  # Tells post-command to save the cache.
+  if [ -n "$CACHE_ROOT" ]; then
+    append_export MISE_BUILDKITE_CACHE_DIR "$CACHE_ROOT"
+    export MISE_BUILDKITE_CACHE_DIR="$CACHE_ROOT"
+    append_export MISE_BUILDKITE_CACHE_LIBC "$MISE_BUILDKITE_CACHE_LIBC"
+  fi
+
   append_export MISE_DATA_DIR "$MISE_DIR"
   append_export MISE_TRUSTED_CONFIG_PATHS "$WORKING_DIRECTORY"
   append_export MISE_YES "1"
@@ -373,6 +501,21 @@ main() {
   export MISE_TRUSTED_CONFIG_PATHS="$WORKING_DIRECTORY"
   export MISE_YES="1"
   export PATH="$MISE_BIN:$PATH"
+
+  # mise points GOBIN at the Go install, so `go install` would write into the
+  # cached installs. Use a GOBIN in the cache root instead, unless the job set one.
+  if [ -n "$CACHE_ROOT" ]; then
+    append_export MISE_GO_SET_GOBIN false
+    export MISE_GO_SET_GOBIN=false
+    if [ -z "${GOBIN:-}" ]; then
+      mkdir -p "${CACHE_ROOT}/go/bin"
+      append_export GOBIN "${CACHE_ROOT}/go/bin"
+      append_path_prepend "${CACHE_ROOT}/go/bin"
+      export GOBIN="${CACHE_ROOT}/go/bin"
+      export PATH="${GOBIN}:$PATH"
+    fi
+  fi
+
   apply_mise_env
 
   echo "~~~ :white_check_mark: mise setup complete"
