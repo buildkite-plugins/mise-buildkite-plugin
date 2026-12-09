@@ -13,7 +13,7 @@ caches:
   # its installs and plugins directories here.
   - name: mise
     cache_key:
-      - mise_installs_plugins_v3
+      - mise_installs_plugins_v4
       - agent: os
       - agent: arch
       # musl or default, set by pre-command, since glibc and musl tool builds differ.
@@ -22,6 +22,9 @@ caches:
       # Globs, because a literal path that doesn't exist is an error. The part
       # only needs one file to match, and pre-command requires a mise config.
       - checksum: ["src/*mise*.toml", "src/*mise*.lock", "src/.tool-version[s]"]
+      # The plugin's install_args, set by pre-command ("all" when unset), so
+      # steps that install different tools from one config get their own entry.
+      - env: MISE_BUILDKITE_CACHE_INSTALL_ARGS
     target_paths:
       - mise/installs
       # asdf and vfox tools need their plugins, for example to find their bins.

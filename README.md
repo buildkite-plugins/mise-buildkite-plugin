@@ -100,6 +100,7 @@ Set `buildkite-cache: false` to turn it off.
 
 - It caches the tools and plugins that mise uses in `dir`, so list every tool you want cached there, including Go when you use the [setup-go plugin](https://github.com/buildkite-plugins/setup-go-buildkite-plugin).
 - Tools from `go install` aren't cached.
+- Versions pinned in `install_args`, such as `node@24`, are cached only when the mise config uses the same version.
 - Cache misses and errors don't fail the build. Use [cache registry policies](https://buildkite.com/docs/pipelines/configure/cache#manage-cache-registries-configure-a-cache-policy) to control which builds can save.
 - It needs Buildkite agent v4.0.3 or later; self-hosted agents also need `BUILDKITE_AGENT_CACHE_STORE_URL`.
 - It's off when you set `cache-dir`, or `MISE_DATA_DIR` on a self-hosted agent.
