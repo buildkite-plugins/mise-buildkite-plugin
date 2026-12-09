@@ -17,7 +17,7 @@ This plugin is intentionally small:
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           version: 2026.10.17
     command: go test ./...
 ```
@@ -28,7 +28,7 @@ steps:
 steps:
   - label: ":wrench: Test backend"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           dir: backend
     command: go test ./...
 ```
@@ -42,7 +42,7 @@ arguments directly to `mise install`:
 steps:
   - label: ":react: Frontend"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           install_args: node pnpm
     command: pnpm test
 ```
@@ -70,7 +70,7 @@ system packages can mutate the agent host or container.
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           install_system_packages: true
     command: go test ./...
 ```
@@ -91,7 +91,7 @@ agents and opt-in elsewhere:
 steps:
   - label: ":wrench: Test"
     plugins:
-      - mise#v1.1.6:
+      - mise#v1.2.0:
           buildkite-cache: true
     command: go test ./...
 ```
