@@ -295,7 +295,7 @@ run_with_expanded_group_on_failure() {
 cache_requested() {
   local value
 
-  value="$(plugin_cfg cache)"
+  value="$(plugin_cfg buildkite-cache)"
   case "$(printf '%s' "$value" | tr '[:upper:]' '[:lower:]')" in
     "")
       [ "${BUILDKITE_COMPUTE_TYPE:-self-hosted}" = "hosted" ]
@@ -307,7 +307,7 @@ cache_requested() {
       return 0
       ;;
     *)
-      echo "Invalid boolean value for cache: ${value}" >&2
+      echo "Invalid boolean value for buildkite-cache: ${value}" >&2
       exit 1
       ;;
   esac

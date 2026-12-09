@@ -25,7 +25,7 @@ steps:
     plugins:
       - ./:
           dir: .buildkite/smoke-cache
-          cache: true
+          buildkite-cache: true
 
   - label: ":recycle: Buildkite Cache smoke test: restore"
     depends_on: cache-smoke-save
@@ -37,7 +37,7 @@ steps:
     plugins:
       - ./:
           dir: .buildkite/smoke-cache
-          cache: true
+          buildkite-cache: true
 
   - label: ":shell: Shellcheck"
     command: 'docker run --rm -v "$$PWD:/workdir" -w /workdir koalaman/shellcheck-alpine:v0.11.0 shellcheck hooks/*'

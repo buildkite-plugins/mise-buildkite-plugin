@@ -14,7 +14,7 @@ configuration:
     dir:
       type: string
       description: Directory where `mise install` and `mise env` run. Defaults to the checkout directory.
-    cache:
+    buildkite-cache:
       type: boolean
       description: Restore the tools mise installs from Buildkite Cache, and save them after the command succeeds. Defaults to true on Buildkite hosted agents and false elsewhere. Needs Buildkite agent v4.0.3 or later.
     cache-dir:

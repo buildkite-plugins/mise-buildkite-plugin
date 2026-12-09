@@ -92,11 +92,11 @@ steps:
   - label: ":wrench: Test"
     plugins:
       - mise#v1.1.6:
-          cache: true
+          buildkite-cache: true
     command: go test ./...
 ```
 
-Set `cache: false` to turn it off.
+Set `buildkite-cache: false` to turn it off.
 
 - It caches the tools and plugins that mise uses in `dir`, so list every tool you want cached there, including Go when you use the [setup-go plugin](https://github.com/buildkite-plugins/setup-go-buildkite-plugin).
 - Tools from `go install` aren't cached.
@@ -121,7 +121,7 @@ and the tool backend. Use separate data directories if you need isolation.
 
 - `version` (default: `latest`): mise version to install. `latest` is resolved on each hook invocation; a cached binary is replaced when its version differs. Explicit pins are honored, including older versions.
 - `dir` (default: checkout directory): directory where `mise install` and `mise env` run.
-- `cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save installed tools with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
+- `buildkite-cache` (default: `true` on Buildkite hosted agents, `false` elsewhere): restore and save installed tools with Buildkite Cache. See [Buildkite Cache](#buildkite-cache).
 - `cache-dir` (default: unset): directory to use for `MISE_DATA_DIR`. This is mainly useful on self-hosted agents with a persistent disk.
 - `install_args` (default: unset): arguments passed directly to `mise install`, such as `node pnpm` or `node@24 pnpm@10`. These are install-only arguments; command execution still uses the environment exported from the repository mise config.
 - `install_system_packages` (default: `false`): run `mise system install --yes` before `mise install`.

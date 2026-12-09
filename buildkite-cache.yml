@@ -1,4 +1,4 @@
-# Buildkite Cache configuration used by the `cache` option.
+# Buildkite Cache configuration used by the `buildkite-cache` option.
 #
 # The hooks run `buildkite-agent cache restore` and `cache save` from the
 # plugin's agent-private cache root (.mise-buildkite-cache/<agent name> beside

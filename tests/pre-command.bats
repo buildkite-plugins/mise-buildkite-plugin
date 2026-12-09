@@ -15,7 +15,7 @@ setup() {
   export MISE_MOCK_LOG="${TEST_TMPDIR}/mise.log"
   : > "${MISE_MOCK_LOG}"
 
-  unset BUILDKITE_PLUGIN_MISE_CACHE
+  unset BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE
   unset BUILDKITE_PLUGIN_MISE_CACHE_DIR
   unset BUILDKITE_PLUGIN_MISE_DIR
   unset BUILDKITE_PLUGIN_MISE_INSTALL_ARGS
@@ -635,7 +635,7 @@ MOCK
 
 @test "cache false turns Buildkite Cache off on hosted agents" {
   export BUILDKITE_COMPUTE_TYPE="hosted"
-  export BUILDKITE_PLUGIN_MISE_CACHE="false"
+  export BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE="false"
   printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
   setup_cache_mock
 
@@ -650,7 +650,7 @@ MOCK
 
 @test "cache true on self-hosted agents uses the agent-private root as the data dir" {
   unset MISE_DATA_DIR
-  export BUILDKITE_PLUGIN_MISE_CACHE="true"
+  export BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE="true"
   export BUILDKITE_PLUGIN_MISE_DIR="${BUILDKITE_BUILD_CHECKOUT_PATH}/backend"
   mkdir -p "${BUILDKITE_PLUGIN_MISE_DIR}"
   printf 'go 1.0.0\n' > "${BUILDKITE_PLUGIN_MISE_DIR}/.tool-versions"
@@ -671,13 +671,13 @@ MOCK
   setup_cache_mock
 
   # Self-hosted MISE_DATA_DIR may be shared between agents.
-  export BUILDKITE_PLUGIN_MISE_CACHE="true"
+  export BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE="true"
   run bash hooks/pre-command
   [ "${status}" -eq 0 ]
   grep -F "Skipping Buildkite Cache: MISE_DATA_DIR is set" <<< "${output}"
 
   # A hosted image's preset data dir that already has tools installed.
-  unset BUILDKITE_PLUGIN_MISE_CACHE
+  unset BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE
   export BUILDKITE_COMPUTE_TYPE="hosted"
   mkdir -p "${MISE_DATA_DIR}/installs/node/24.0.0"
   run bash hooks/pre-command
