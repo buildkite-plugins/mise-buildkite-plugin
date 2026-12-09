@@ -82,10 +82,10 @@ according to its normal system package behavior.
 
 ## Buildkite Cache
 
-On Buildkite hosted agents, the plugin restores the tools mise installs from
-[Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache) before
-`mise install`, and saves them after the command succeeds. Elsewhere it's
-opt-in:
+The plugin restores installed tools from
+[Buildkite Cache](https://buildkite.com/docs/pipelines/configure/cache) and
+saves them after the command succeeds. It's on by default on Buildkite hosted
+agents and opt-in elsewhere:
 
 ```yml
 steps:
@@ -96,60 +96,15 @@ steps:
     command: go test ./...
 ```
 
-Set `cache: false` to turn it off on hosted agents.
+Set `cache: false` to turn it off.
 
-The cache config is [`buildkite-cache.yml`](buildkite-cache.yml) in this
-repository, so your repository doesn't need its own. It caches the `installs`
-and `plugins` directories of the mise data dir together, since asdf and vfox
-tools need their plugins. The key is the agent's OS, architecture, and libc
-(musl or not), and a checksum of the mise config and lock files in `dir` (`mise.toml`,
-`.mise.toml`, `mise.lock`, `.tool-versions`, and other `*mise*.toml` files).
-A config change restores the newest entry for the same OS, architecture, and libc,
-and `mise install` adds only what changed.
+- It caches the tools and plugins that mise uses in `dir`, so list every tool you want cached there, including Go when you use the [setup-go plugin](https://github.com/buildkite-plugins/setup-go-buildkite-plugin).
+- Tools from `go install` aren't cached.
+- Cache misses and errors don't fail the build. Use [cache registry policies](https://buildkite.com/docs/pipelines/configure/cache#manage-cache-registries-configure-a-cache-policy) to control which builds can save.
+- It needs Buildkite agent v4.0.3 or later; self-hosted agents also need `BUILDKITE_AGENT_CACHE_STORE_URL`.
+- It's off when you set `cache-dir`, or `MISE_DATA_DIR` on a self-hosted agent.
 
-A restore deletes its target first, so the plugin only caches a directory no
-other job can be using:
-
-- Without `MISE_DATA_DIR` or `cache-dir`, the data dir is
-  `.mise-buildkite-cache/<agent name>/mise` beside the checkout. That directory
-  belongs to the agent: it persists between the agent's jobs, and the agent runs
-  one job at a time. Without `BUILDKITE_AGENT_NAME`, the plugin skips the cache.
-- Hosted images preset `MISE_DATA_DIR`. Each hosted job has its own instance, so
-  the plugin links `$MISE_DATA_DIR/installs` and `$MISE_DATA_DIR/plugins` to
-  the agent-private directory, unless the image already has files in either.
-- Setting `cache-dir`, or `MISE_DATA_DIR` on a self-hosted agent, turns
-  Buildkite Cache off, because those directories may be shared.
-
-Before saving, the plugin deletes installed tool versions and plugins that the
-mise config in `dir` doesn't use, according to `mise ls --current`. It also
-leaves out an asdf or vfox tool whose plugin is missing, so a restore never
-brings back a tool without its plugin. A fallback restore can
-bring in other configs' tools, so this stops entries growing with every version
-they inherit. Tools the config doesn't list aren't cached, such as a Go that
-the setup-go plugin installs into the mise data dir, so list Go in `mise.toml`
-or `.tool-versions` to cache it.
-
-mise normally points `GOBIN` at the Go install, so `go install` would write
-tools into the cached installs. With Buildkite Cache on, the plugin sets
-`MISE_GO_SET_GOBIN=false` and, unless the job sets `GOBIN`, exports `GOBIN` as
-`.mise-buildkite-cache/<agent name>/go/bin` and adds it to `PATH`. Tools that
-`go install` writes there aren't cached.
-
-Cache misses, failed restores and saves, and cache registry policy refusals
-don't fail the build. A failed command skips the save. Use
-[cache registry policies](https://buildkite.com/docs/pipelines/configure/cache#manage-cache-registries-configure-a-cache-policy)
-to control which builds can save entries that other builds restore.
-
-Buildkite Cache needs clustered agents on Buildkite agent v4.0.3 or later; the
-plugin skips it on older agents. Self-hosted agents also need
-`BUILDKITE_AGENT_CACHE_STORE_URL`. Tools whose installs record absolute paths,
-such as Python virtual environments, may not work when restored on a
-self-hosted agent with a different build path.
-
-The [setup-go plugin](https://github.com/buildkite-plugins/setup-go-buildkite-plugin)
-reuses the mise this plugin puts on the `PATH`, and doesn't install Go when the
-`go` on the `PATH` is already the requested version, so list Go in this plugin's
-config to cache it here.
+The plugin no longer uses the hosted agent cache volume (`/cache/bkcache`).
 
 ## Concurrent Jobs
 
