@@ -18,8 +18,12 @@ setup() {
   unset BUILDKITE_PLUGIN_MISE_BUILDKITE_CACHE
   unset BUILDKITE_PLUGIN_MISE_CACHE_DIR
   unset BUILDKITE_PLUGIN_MISE_DIR
+  unset BUILDKITE_PLUGIN_MISE_DISABLE_TOOLS_0
+  unset BUILDKITE_PLUGIN_MISE_DISABLE_TOOLS_1
   unset BUILDKITE_PLUGIN_MISE_INSTALL_ARGS
   unset BUILDKITE_PLUGIN_MISE_INSTALL_SYSTEM_PACKAGES
+  unset BUILDKITE_PLUGIN__DISABLE_TOOLS_0
+  unset BUILDKITE_PLUGIN__DISABLE_TOOLS_1
   unset BUILDKITE_PLUGIN__INSTALL_ARGS
   unset BUILDKITE_PLUGIN__INSTALL_SYSTEM_PACKAGES
   unset BUILDKITE_COMPUTE_TYPE
@@ -39,6 +43,7 @@ setup() {
   unset MISE_MOCK_LS_JSON
   unset GOBIN
   unset MISE_GO_SET_GOBIN
+  unset MISE_DISABLE_TOOLS
 }
 
 write_mise_mock() {
@@ -63,6 +68,7 @@ case "${cmd}" in
       exit 42
     fi
     echo "install pwd=${PWD} $*" >> "${log_file}"
+    echo "install disabled=${MISE_DISABLE_TOOLS:-}" >> "${log_file}"
     ;;
   system)
     if [ "${2:-}" = "install" ] && [ "${3:-}" = "--yes" ]; then
@@ -78,6 +84,7 @@ case "${cmd}" in
       echo "export PATH=\"${MISE_DATA_DIR}/installs/go/1.0.0/bin:\$PATH\""
       echo "env pwd=${PWD} $*" >> "${log_file}"
       echo "env go_set_gobin=${MISE_GO_SET_GOBIN:-}" >> "${log_file}"
+      echo "env disabled=${MISE_DISABLE_TOOLS:-}" >> "${log_file}"
     else
       exit 1
     fi
@@ -294,6 +301,30 @@ MOCK
   [ "${status}" -eq 0 ]
   grep -F "install pwd=${subdir} install --quiet" "${MISE_MOCK_LOG}"
   grep -F "env pwd=${subdir} env --shell bash" "${MISE_MOCK_LOG}"
+}
+
+@test "exports disable_tools as MISE_DISABLE_TOOLS for mise and commands" {
+  printf 'node 24.0.0\npython 3.13.0\ngo 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+  export BUILDKITE_PLUGIN_MISE_DISABLE_TOOLS_0="node"
+  export BUILDKITE_PLUGIN_MISE_DISABLE_TOOLS_1="python"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -Fx "install disabled=node,python" "${MISE_MOCK_LOG}"
+  grep -Fx "env disabled=node,python" "${MISE_MOCK_LOG}"
+  grep -Fx "export MISE_DISABLE_TOOLS=node\\,python" "${BUILDKITE_ENV_FILE}"
+}
+
+@test "uses local plugin disable_tools config fallback" {
+  printf 'node 24.0.0\ngo 1.0.0\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/.tool-versions"
+  export BUILDKITE_PLUGIN__DISABLE_TOOLS_0="node"
+
+  run bash hooks/pre-command
+
+  [ "${status}" -eq 0 ]
+  grep -Fx "install disabled=node" "${MISE_MOCK_LOG}"
+  grep -Fx "export MISE_DISABLE_TOOLS=node" "${BUILDKITE_ENV_FILE}"
 }
 
 @test "passes install_args to mise install" {
