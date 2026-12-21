@@ -589,7 +589,7 @@ if [ "$1" = --version ]; then
 fi
 
 printf '%s pwd=%s libc=%s %s\n' "$2" "${PWD}" "${MISE_BUILDKITE_CACHE_LIBC:-}" "${*:3}" >> "${CACHE_MOCK_LOG:?}"
-printf '%s install_args=[%s]\n' "$2" "${MISE_BUILDKITE_CACHE_INSTALL_ARGS-unset}" >> "${CACHE_MOCK_LOG}.env"
+printf '%s install_args=[%s] disable_tools=[%s]\n' "$2" "${MISE_BUILDKITE_CACHE_INSTALL_ARGS-unset}" "${MISE_BUILDKITE_CACHE_DISABLE_TOOLS-unset}" >> "${CACHE_MOCK_LOG}.env"
 if [ "$2" = restore ] && [ -n "${CACHE_MOCK_RESTORE:-}${CACHE_MOCK_FAIL:-}" ]; then
   mkdir -p mise/installs/go/1.0.0 mise/plugins/zprint
   : > mise/installs/go/1.0.0/restored
@@ -658,7 +658,7 @@ MOCK
 
   run bash hooks/pre-command
   [ "${status}" -eq 0 ]
-  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[all]" ]
+  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[all] disable_tools=[none]" ]
   grep -Fx "export MISE_BUILDKITE_CACHE_INSTALL_ARGS=all" "${BUILDKITE_ENV_FILE}"
 
   : > "${CACHE_MOCK_LOG}.env"
@@ -666,8 +666,37 @@ MOCK
   export BUILDKITE_PLUGIN_MISE_INSTALL_ARGS="node pnpm"
   run bash hooks/pre-command
   [ "${status}" -eq 0 ]
-  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[node pnpm]" ]
+  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[node pnpm] disable_tools=[none]" ]
   grep -Fx 'export MISE_BUILDKITE_CACHE_INSTALL_ARGS=node\ pnpm' "${BUILDKITE_ENV_FILE}"
+}
+
+@test "the cache key includes the effective disable_tools, \"none\" when unset" {
+  export BUILDKITE_COMPUTE_TYPE="hosted"
+  printf '[tools]\n' > "${BUILDKITE_BUILD_CHECKOUT_PATH}/mise.toml"
+  setup_cache_mock
+
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  grep -Fx "export MISE_BUILDKITE_CACHE_DISABLE_TOOLS=none" "${BUILDKITE_ENV_FILE}"
+
+  # A MISE_DISABLE_TOOLS from the step env changes what's saved, so it's in the key.
+  : > "${CACHE_MOCK_LOG}.env"
+  : > "${BUILDKITE_ENV_FILE}"
+  export MISE_DISABLE_TOOLS="go"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[all] disable_tools=[go]" ]
+  grep -Fx "export MISE_BUILDKITE_CACHE_DISABLE_TOOLS=go" "${BUILDKITE_ENV_FILE}"
+
+  # The plugin's disable_tools wins over the env.
+  : > "${CACHE_MOCK_LOG}.env"
+  : > "${BUILDKITE_ENV_FILE}"
+  export BUILDKITE_PLUGIN_MISE_DISABLE_TOOLS_0="node"
+  export BUILDKITE_PLUGIN_MISE_DISABLE_TOOLS_1="python"
+  run bash hooks/pre-command
+  [ "${status}" -eq 0 ]
+  [ "$(cat "${CACHE_MOCK_LOG}.env")" = "restore install_args=[all] disable_tools=[node,python]" ]
+  grep -Fx "export MISE_BUILDKITE_CACHE_DISABLE_TOOLS=node\\,python" "${BUILDKITE_ENV_FILE}"
 }
 
 @test "musl agents restore with their own cache key" {

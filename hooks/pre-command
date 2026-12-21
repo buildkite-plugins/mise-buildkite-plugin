@@ -472,6 +472,9 @@ main() {
   if [ -n "$disable_tools" ]; then
     export MISE_DISABLE_TOOLS="$disable_tools"
   fi
+  # Part of the cache key too, since post-command saves only the tools mise
+  # didn't disable. Includes a MISE_DISABLE_TOOLS from the step or build env.
+  export MISE_BUILDKITE_CACHE_DISABLE_TOOLS="${MISE_DISABLE_TOOLS:-none}"
 
   if [ -n "$dir_cfg" ]; then
     WORKING_DIRECTORY="$dir_cfg"
@@ -533,6 +536,7 @@ main() {
     export MISE_BUILDKITE_CACHE_DIR="$CACHE_ROOT"
     append_export MISE_BUILDKITE_CACHE_LIBC "$MISE_BUILDKITE_CACHE_LIBC"
     append_export MISE_BUILDKITE_CACHE_INSTALL_ARGS "$MISE_BUILDKITE_CACHE_INSTALL_ARGS"
+    append_export MISE_BUILDKITE_CACHE_DISABLE_TOOLS "$MISE_BUILDKITE_CACHE_DISABLE_TOOLS"
   fi
 
   append_export MISE_DATA_DIR "$MISE_DIR"
